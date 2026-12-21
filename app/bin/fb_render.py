@@ -39,6 +39,38 @@ import dash_pages
 from dash_browser import Browser, find_chromium
 
 
+# ---- v0.1.62 心跳 ----
+# watchdog 靠这个文件区分「进程活着」和「进程卡死」。2026-12-19 实测：
+# fb_render 卡在阻塞的 socket 发送里时，pid 一直活着，fb.log 一行没写，
+# 光看 pid 永远发现不了，屏幕一直冻到 NAS 重启为止。
+def heartbeat_path(var_dir):
+    """心跳文件路径：<var 目录>/fb.hb。var_dir 为空时返回空串（不启用心跳）。"""
+    return os.path.join(var_dir, "fb.hb") if var_dir else ""
+
+
+def touch_heartbeat(path, state=None):
+    """刷新心跳文件（最多 1 次/秒）。
+
+    state 是调用方持有的 {"t": 上次时间戳} 字典；传 None 时每次都写。
+    写失败（目录不存在等）静默忽略——心跳只是辅助信号，不该拖垮渲染。
+    """
+    if not path:
+        return False
+    if state is None:
+        state = {}
+    now = time.time()
+    last = state.get("t", 0.0)
+    if now - last < 1.0:
+        return False
+    state["t"] = now
+    try:
+        with open(path, "w") as f:
+            f.write("%d\n" % int(now))
+        return True
+    except OSError:
+        return False
+
+
 # 与 fnos-dashboard / settings.html 共享的 6 套主题
 PALETTES = {
     "midnight": {"bg": (10, 19, 34), "text": (232, 238, 251), "dim": (147, 165, 196),
@@ -901,6 +933,17 @@ def main():
     if var_log:
         log_path = os.path.join(var_log, "fb_chromium.log")
 
+    # v0.1.62：心跳文件。watchdog 靠它区分「活着」和「卡死」——
+    # 只看 pid 存活的话，渲染进程一旦卡在阻塞调用里（2026-12-19 实测：
+    # Chromium 被 D-Bus 断开 abort 后，fb.log 从 00:08 到 07:48 一行没写，
+    # 进程还在但整个卡住，屏幕一直冻到 NAS 重启），watchdog 永远拉不起来。
+    hb_path = heartbeat_path(var_log)
+    _hb_state = {"t": 0.0}
+
+    def _touch_hb():
+        """刷新心跳文件（最多 1 次/秒）。"""
+        touch_heartbeat(hb_path, _hb_state)
+
     def _spawn_browser(cfg_):
         return Browser(
             window=(win_w, win_h),
@@ -981,6 +1024,7 @@ def main():
     browser = _spawn_browser(cfg)
     while True:
         try:
+            _touch_hb()
             browser.start(log_path=log_path)
             browser.connect()
             # v0.1.60: 显式钳制 inner viewport + DPR=1.0。绕过 chromium headless=new
@@ -1045,6 +1089,7 @@ def main():
     try:
         while True:
             now = time.time()
+            _touch_hb()
             cfg = fetcher.config or {}
             pages = dash_pages.list_visible_pages(cfg)
             default_mode = cfg.get("default_mode", "cycle")

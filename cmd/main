@@ -7,9 +7,13 @@ FB_BIN="${APP_DIR}/bin/fb_render.py"
 WEB_DIR="${APP_DIR}/web"
 VAR_DIR="${TRIM_PKGVAR:-/var/apps/${APP_NAME}/var}"
 ETC_DIR="${TRIM_PKGETC:-/var/apps/${APP_NAME}/etc}"
+# 显式导出：fb_render 靠它决定 Chromium profile 目录和心跳文件位置，
+# 必须和 watchdog 找的路径完全一致，否则心跳检测形同虚设。
+export TRIM_PKGVAR="$VAR_DIR"
 PID_FILE="${VAR_DIR}/app.pid"
 FB_PID_FILE="${VAR_DIR}/fb.pid"
 WD_PID_FILE="${VAR_DIR}/wd.pid"
+HB_FILE="${VAR_DIR}/fb.hb"
 LOG_FILE="${VAR_DIR}/app.log"
 FB_LOG_FILE="${VAR_DIR}/fb.log"
 WD_LOG_FILE="${VAR_DIR}/wd.log"
@@ -120,6 +124,7 @@ FB_PID_FILE="${FB_PID_FILE}"
 FB_LOG_FILE="${FB_LOG_FILE}"
 WD_PID_FILE="${WD_PID_FILE}"
 WD_LOG_FILE="${WD_LOG_FILE}"
+HB_FILE="${HB_FILE}"
 CFG_FILE="${CFG_FILE}"
 PORT="${PORT}"
 
@@ -128,6 +133,16 @@ alive_quiet() {
     local pid
     pid=\$(cat "\$FB_PID_FILE" 2>/dev/null | tr -d '[:space:]')
     [ -n "\$pid" ] && kill -0 "\$pid" 2>/dev/null
+}
+
+# v0.1.62：心跳陈旧检测。
+# 2026-12-19 实测：fb_render 卡死时 pid 一直活着（kill -0 成功），但 fb.log
+# 从 00:08 到 07:48 一行没写，屏幕一直冻到 NAS 重启——只看 pid 存活永远发现不了。
+# fb_render 每秒刷新一次 fb.hb，超过 3 分钟没刷新就判定卡死。
+hb_stale() {
+    [ -f "\$HB_FILE" ] || return 1
+    # find -mmin +3：GNU find / busybox find 都支持
+    find "\$HB_FILE" -mmin +3 2>/dev/null | grep -q .
 }
 
 fb_enabled_quiet() {
@@ -150,6 +165,8 @@ fb_runnable_quiet() {
 start_fb_quiet() {
     if ! fb_runnable_quiet; then return 0; fi
     if alive_quiet; then return 0; fi
+    # 旧心跳文件作废，否则刚拉起的新进程会被上一次的陈旧心跳误判成卡死
+    rm -f "\$HB_FILE"
     nohup python3 "\$FB_BIN" --fb /dev/fb0 --api "http://127.0.0.1:\${PORT}" \
         >> "\$FB_LOG_FILE" 2>&1 &
     echo \$! > "\$FB_PID_FILE"
@@ -167,6 +184,19 @@ while true; do
     fi
     if ! alive_quiet; then
         echo "[\$(date '+%m-%d %H:%M:%S')] watchdog: 检测到 fb_render 死亡" >> "\$WD_LOG_FILE" 2>/dev/null || true
+        start_fb_quiet
+        continue
+    fi
+    # 进程还在但心跳停了 = 卡死（2026-12-19 实测卡了 7.6 小时没有任何日志输出）。
+    # 光看 pid 存活拉不起来它，必须 KILL 掉再重新拉。
+    if hb_stale; then
+        pid=\$(cat "\$FB_PID_FILE" 2>/dev/null | tr -d '[:space:]')
+        echo "[\$(date '+%m-%d %H:%M:%S')] watchdog: fb_render 心跳超时（疑似卡死），强制重启 pid=\$pid" >> "\$WD_LOG_FILE" 2>/dev/null || true
+        if [ -n "\$pid" ]; then
+            kill -KILL "\$pid" 2>/dev/null || true
+            sleep 1
+        fi
+        rm -f "\$FB_PID_FILE"
         start_fb_quiet
     fi
 done

@@ -5,7 +5,7 @@
 沿用 [fnos-dashboard](https://github.com/kou147258/fnos-dashboard) 的 FPK 沙箱架构
 （沙箱用户、udev 收紧 fb0、仅本机管理面、CGI 反代、单进程 fb 渲染器）。
 
-> 📦 **当前版本：[v0.1.61](https://github.com/kou147258/fnos-kiosk/releases/tag/v0.1.61)** · 单一 release、单一版本号
+> 📦 **当前版本：[v0.1.62](https://github.com/kou147258/fnos-kiosk/releases/tag/v0.1.62)** · 单一 release、单一版本号
 
 ---
 
@@ -19,7 +19,7 @@
 
 ---
 
-## ✅ 已实现功能（v0.1.61）
+## ✅ 已实现功能（v0.1.62）
 
 | | |
 |---|---|
@@ -36,6 +36,9 @@
 | **FPK 沙箱** | `run-as=package` + `join-groups:["video"]`；udev 收紧 fb0 权限 |
 | **CJK 中文** | PIL + 系统字体自动回退；缺 PIL 时英文仍可用 |
 | **自愈 watchdog** | 渲染进程崩溃 / Chromium 启动失败自动重试；fb0 不可读也持续重试 |
+| **卡死自愈** | fb_render 每秒写心跳文件；watchdog 发现心跳停更超 3 分钟 → 强制结束卡死进程并重拉（不用等 NAS 重启） |
+| **Chromium 稳定** | 启动前清掉占端口/复用同一 profile 的旧实例；禁用 D-Bus（fnOS 上没有可用 D-Bus，Chromium 会因此 FATAL abort）|
+| **日志轮转** | `fb_chromium.log` 超 8MB 自动截断保留尾部 1MB，不会一年涨到 180MB |
 | **诊断 API** | `/api/fb/diag` 一键诊断 fb0 权限 / 进程 / Chromium / PIL / profile |
 
 ---
@@ -66,7 +69,7 @@ Chromium 是唯一的外部重量级依赖；**Python 代码零第三方包**，
 
 ---
 
-## 🎯 推荐用法（v0.1.61 默认配置的最佳场景）
+## 🎯 推荐用法（v0.1.62 默认配置的最佳场景）
 
 **场景：NAS 副屏显示某个 dashboard（HA / Grafana / 自建监控页）**
 
@@ -75,14 +78,14 @@ Chromium 是唯一的外部重量级依赖；**Python 代码零第三方包**，
 | 类型 | 远程 URL | 填 dashboard 完整 URL |
 | 模式 | `single` | 这个页面永远独占全屏 |
 | 缩放 | **100%（1.0）** | 不要调比例，让 dashboard 自然大小 |
-| 适配 | 任意 | v0.1.61 已强制 URL 页面用 stretch 填满 fb，配置不影响 |
+| 适配 | 任意 | v0.1.62 已强制 URL 页面用 stretch 填满 fb，配置不影响 |
 | 高级 → url_viewport_size | 默认 `[1280, 720]` | dashboard 设计尺寸，CDP 强制生效 |
 | 高级 → url_kiosk_css | 默认空 | dashboard 自己排版（除非想强制拉伸/全屏） |
 
-如果 dashboard 在副屏上**只看到 4 张卡**（2×2 而不是 6 卡），最常见原因就是 **chromium auto-detect 把它当 1.25× DPR 缩成 1024 宽**。v0.1.61 已加 `Emulation.setDeviceMetricsOverride 1280x720 dpr=1.0` 把这条链路钉死，fb.log 里能看到这一行 banner：
+如果 dashboard 在副屏上**只看到 4 张卡**（2×2 而不是 6 卡），最常见原因就是 **chromium auto-detect 把它当 1.25× DPR 缩成 1024 宽**。v0.1.62 已加 `Emulation.setDeviceMetricsOverride 1280x720 dpr=1.0` 把这条链路钉死，fb.log 里能看到这一行 banner：
 
 ```
-[fb] v0.1.61 fb_render starting
+[fb] v0.1.62 fb_render starting
 [fb] 1024x768 stride=4096
 [fb] 字体: latin=... cjk=/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf
 [fb] 启动中屏已写入 fb0（Chromium 还没起来，正在初始化）
@@ -255,7 +258,7 @@ fnos-kiosk/
 ├── tools/
 │   ├── make_icons.py
 │   └── pack_fpk.py
-├── manifest                  # 当前版本 v0.1.61
+├── manifest                  # 当前版本 v0.1.62
 ├── CONTRIBUTING.md
 └── README.md
 ```
@@ -264,16 +267,17 @@ fnos-kiosk/
 
 ## 📜 版本
 
-**当前唯一发布版本：v0.1.61**（2026-09-21）。
+**当前唯一发布版本：v0.1.62**（2026-12-21）。
 
-v0.1.61 主要修改：
-1. **强制 chromium `--force-device-scale-factor=1.0`** —— 不再被 headless auto-detect 偷走 inner viewport
-2. **新增 `Browser.set_viewport(w, h, dpr=1.0)`** —— 通过 CDP `Emulation.setDeviceMetricsOverride` 显式钳制 inner viewport，作为 CLI flag 的双保险
-3. **URL 页面 `display_fit` 从 `cover` 改 `stretch`** —— fb 4:3 永远填满，dashboard 卡片视觉比例 80:107 ≈ 0.75，跟桌面 reference 比例最接近
-4. **`_sanitize` 接受 `match_dashboard` / `match_fb_wide` 字面量 + `url_viewport_size` 列表** —— 用户在设置页点「16:9 viewport」「自适应显示器」按钮能正常保存
-5. **`__kioskApplyZoom` 删 CSS `zoom` 属性** —— `transform: scale` 是唯一缩放源，避免 layout reflow 把 dashboard 从 3 列回流到 2 列
+v0.1.62 主要修改（**整条卡死链一起修**，起因是 2026-12-19 副屏冻了 7.6 小时）：
+1. **禁用 D-Bus**（`DBUS_SESSION_BUS_ADDRESS=disabled:`）—— fnOS 上没有可用 D-Bus，Chromium 一旦发现 D-Bus 断开就 `FATAL:dbus/bus.cc:1245] D-Bus connection was disconnected. Aborting.` 自杀。实测 3 个月里 abort 了 124 次，最后一次正是那次卡死的导火索
+2. **WebSocket 发送加超时** —— 原来直接 `sendall()` 没有超时，Chromium 半死时 TCP 发送缓冲填满 → `sendall` **永久阻塞** → 渲染主线程焊死；现在超时即判死并原地重建 Chromium
+3. **心跳文件 + watchdog 卡死检测** —— fb_render 每秒刷新 `var/fb.hb`；watchdog 发现心跳停更超 3 分钟 → `kill -KILL` 后重拉（原来只看 pid 存活，卡死进程永远拉不起来）
+4. **启动前清场** —— 杀掉占着本实例 CDP 端口 / 复用同一 profile 的旧 Chromium（原来会 bind 9303 失败 → 无限重试，实测 214 次 `Address already in use`）
+5. **`fb_chromium.log` 轮转** —— 超 8MB 截断保留尾部 1MB（原来 3 个月涨到 48MB，99% 是 SSL -101 噪声）
+6. **`HOME` 指到可写目录** —— 消掉 dconf 的 `Permission denied` 刷屏
 
-历史 release notes 已清除——本仓库从 v0.1.61 起只维护一个版本，所有用户全部从 v0.1.61 起开始用。
+历史 release notes 已清除——本仓库从 v0.1.61 起只维护一个版本，所有用户全部从 v0.1.62 起开始用。
 
 ---
 

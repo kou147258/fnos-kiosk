@@ -23,7 +23,9 @@ import hashlib
 import json
 import os
 import secrets
+import select
 import shutil
+import signal
 import socket
 import struct
 import subprocess
@@ -157,9 +159,43 @@ class WSClient:
             cli._buf.extend(rest)
         return cli
 
-    def send_text(self, text):
+    def send_text(self, text, timeout=30):
+        """发送一帧，**带写超时**。
+
+        v0.1.62：原来直接 `sendall()`。Chromium 半死不活时（进程还在、但不读数据），
+        TCP 发送缓冲填满 → `sendall()` **永久阻塞** → fb_render 的主线程就卡死在这里，
+        而 watchdog 只看 pid 是否存活，拉不起来它 → 屏幕一直冻着。
+
+        2026-12-19 实测（这台 NAS）：
+          - 21:57:31 Chromium 起来 → 00:08:43 被 D-Bus 断开 FATAL abort 掉
+          - fb.log 从 00:08 到 07:48 **一行都没再写**（fb_render 卡死，不是退出）
+          - 期间既没有新 Chromium 启动记录，也没有 watchdog 拉起记录
+          - 直到 07:42 NAS 重启才恢复
+
+        改成 select() 等可写 + 截止时间：超时抛 WSError，让上层判定 Chromium 挂了
+        并重建，而不是把整个渲染进程焊死。
+        """
+        frame = _ws_frame(text, WS_OP_TEXT)
+        deadline = time.time() + float(timeout)
         with self._lock:
-            self.s.sendall(_ws_frame(text, WS_OP_TEXT))
+            view = memoryview(frame)
+            while len(view):
+                remaining = deadline - time.time()
+                if remaining <= 0:
+                    raise WSError("WebSocket 发送超时（%ds）" % int(timeout))
+                try:
+                    _, writable, _ = select.select([], [self.s], [], remaining)
+                except (OSError, ValueError) as e:
+                    raise WSError("WebSocket select 失败: %r" % e)
+                if not writable:
+                    raise WSError("WebSocket 发送超时（%ds）" % int(timeout))
+                try:
+                    sent = self.s.send(view)
+                except OSError as e:
+                    raise WSError("WebSocket 发送失败: %r" % e)
+                if sent <= 0:
+                    raise WSError("WebSocket 发送失败：对端已关闭")
+                view = view[sent:]
 
     def _recv_exact(self, n):
         while len(self._buf) < n:
@@ -275,6 +311,10 @@ class Browser:
         self._stderr_tail = []        # 简易诊断
         self._ws_url = ""
         self._kiosk_css_id = None     # Page.addScriptToEvaluateOnNewDocument 返回的 identifier（用于 set_kiosk_css 替换）
+        # v0.1.62：CDP 链路被判死的标记。发送超时/失败说明 Chromium 已经不响应了，
+        # 这时进程可能还在（pid 存活），但已经没法再用了。置位后 alive() 返回
+        # False，fb_render 主循环就会走「Chromium 重建」分支原地换一个新的。
+        self._dead = False
 
     # ---- 视口钳制（v0.1.60）----
     def set_viewport(self, width, height, dpr=1.0):
@@ -299,7 +339,126 @@ class Browser:
             return False
 
     # ---- 启动 ----
+    def _match_stale_chromium(self, cmd):
+        """判断一条 /proc/<pid>/cmdline 是不是「占着本实例资源的旧 Chromium」。
+
+        拆出来是为了能在没有 /proc 的机器上直接单测（Windows）。
+        """
+        if "chromium" not in cmd and "chrome" not in cmd:
+            return False
+        if ("--remote-debugging-port=%d" % self.port) in cmd:
+            return True
+        if self.user_data_dir and self.user_data_dir in cmd:
+            return True
+        return False
+
+    def _kill_stale_chromium(self):
+        """杀掉占着本实例 CDP 端口 / 复用同一 profile 的旧 Chromium。
+
+        v0.1.62：旧实例「死而不僵」（进程还在、端口还占着）时，新实例 bind
+        不到 9303 → /json/version 永远不可达 → 20s 超时 → 无限重试，
+        而 fb_render 自己也会跟着退出、被 watchdog 反复拉起（放大成重启风暴）。
+
+        只匹配「--remote-debugging-port=<本实例端口>」或「用了同一个
+        --user-data-dir」的进程，不会误伤别的 Chromium。
+        """
+        killed = []
+        me = os.getpid()
+        try:
+            names = os.listdir("/proc")
+        except OSError:
+            return killed
+        for name in names:
+            if not name.isdigit():
+                continue
+            pid = int(name)
+            if pid == me:
+                continue
+            try:
+                with open("/proc/%d/cmdline" % pid, "rb") as f:
+                    cmd = f.read().decode("utf-8", "replace").replace("\x00", " ")
+            except OSError:
+                continue
+            if not self._match_stale_chromium(cmd):
+                continue
+            try:
+                os.kill(pid, signal.SIGTERM)
+                killed.append(pid)
+            except OSError:
+                pass
+        if not killed:
+            return killed
+        deadline = time.time() + 5
+        while time.time() < deadline:
+            alive = []
+            for pid in killed:
+                try:
+                    os.kill(pid, 0)
+                    alive.append(pid)
+                except OSError:
+                    pass
+            killed = alive
+            if not killed:
+                break
+            time.sleep(0.2)
+        for pid in killed:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+        return killed
+
+    @staticmethod
+    def _rotate_log(path, max_bytes=8 * 1024 * 1024, keep_bytes=1024 * 1024):
+        """Chromium stderr 日志轮转：超限时截断并保留尾部。
+
+        v0.1.62：fb_chromium.log 实测 3 个月长到 **48MB** —— 99% 是
+        「SSL handshake failed … net_error -101」噪声（每 30 秒页面轮转 2 条，
+        共 242658 条），不是崩溃。不轮转的话一年就是 180MB。
+        """
+        try:
+            if not path or not os.path.exists(path):
+                return False
+            if os.path.getsize(path) <= max_bytes:
+                return False
+            with open(path, "rb") as f:
+                f.seek(-keep_bytes, os.SEEK_END)
+                tail = f.read()
+            with open(path, "wb") as f:
+                f.write(b"=== fb_chromium.log truncated by fnos-kiosk ===\n")
+                f.write(tail)
+            return True
+        except OSError:
+            return False
+
+    def _child_env(self):
+        """构造 Chromium 子进程的环境变量。
+
+        v0.1.62 两处关键修正（都来自 2026-12-19 这台 NAS 的实测日志）：
+
+        1. **关掉 D-Bus**：fnOS 上没有可用的 D-Bus
+           （fb_chromium.log 里 3799 条「Failed to connect to the bus …
+           /run/dbus/system_bus_socket: Connection refused」）。
+           Chromium 一旦发现 D-Bus 连接断开就直接 FATAL abort：
+             FATAL:dbus/bus.cc:1245] D-Bus connection was disconnected. Aborting.
+           3 个月里 abort 了 124 次，最后一次 12-19 00:08 正是那次卡死的导火索。
+           Chromium 支持 `DBUS_SESSION_BUS_ADDRESS=disabled:` 直接不走 D-Bus。
+
+        2. **HOME 指到可写目录**：/home/fnoskiosk 不存在 → 每次启动都刷
+           「unable to create directory '/home/fnoskiosk/.cache/dconf':
+           Permission denied」。
+        """
+        env = dict(os.environ)
+        env["DBUS_SESSION_BUS_ADDRESS"] = "disabled:"
+        if self.user_data_dir:
+            home = os.path.dirname(os.path.abspath(self.user_data_dir))
+            if home and os.path.isdir(home) and os.access(home, os.W_OK):
+                env["HOME"] = home
+        return env
+
     def start(self, log_path=None):
+        # v0.1.62：重新起一个 Chromium = 之前的判死作废
+        self._dead = False
         exe, finfo = find_chromium(self.chromium_path)
         if not exe:
             raise RuntimeError(
@@ -357,6 +516,7 @@ class Browser:
         log_path_actual = log_path
         if log_path:
             try:
+                self._rotate_log(log_path)
                 log = open(log_path, "ab")
             except OSError:
                 # fb_chromium.log 打不开时退化到 fb.log
@@ -385,11 +545,18 @@ class Browser:
                 os.remove(os.path.join(self.user_data_dir, lock_name))
             except OSError:
                 pass
+        # v0.1.62：先清掉占着本实例 CDP 端口 / 复用同一 profile 的旧 Chromium。
+        # 旧实例「死而不僵」时新实例 bind 不到端口 → /json/version 永远拿不到 →
+        # 20s 超时 → 无限重试（2026-12-19 实测：fb.log 连续 13 次
+        # 「Chromium 启动超时（20s 内 /json/version 不可达）」；
+        #  fb_chromium.log 里 214 次 bind() failed: Address already in use）。
+        self._kill_stale_chromium()
+        env = self._child_env()
         try:
             self.proc = subprocess.Popen(
                 args, stdin=subprocess.DEVNULL,
                 stdout=log, stderr=log,
-                start_new_session=True)
+                env=env, start_new_session=True)
         finally:
             # 不关 log_file——故意让 Chromium 持续往里写
             pass
@@ -509,7 +676,14 @@ class Browser:
         payload = {"id": mid, "method": method}
         if params:
             payload["params"] = params
-        self.ws.send_text(json.dumps(payload, ensure_ascii=False))
+        try:
+            self.ws.send_text(json.dumps(payload, ensure_ascii=False))
+        except WSError:
+            # v0.1.62：发送超时（Chromium 半死，TCP 缓冲写不进去）→ 整条 CDP 链路
+            # 已经不可信了。标记 _dead，让 alive() 返回 False，主循环重建 Chromium。
+            # 不标记的话就只是每帧报一次错，屏幕会一直停在错误屏上。
+            self._dead = True
+            raise
         if not ev.wait(timeout=timeout):
             with self._lock:
                 self._pending.pop(mid, None)
@@ -736,6 +910,9 @@ class Browser:
             self._kiosk_css_id = None
 
     def alive(self):
+        if self._dead:
+            # v0.1.62：发送超时判死。进程可能还活着，但已经不能用了。
+            return False
         if self.proc is None or self.proc.poll() is not None:
             return False
         return self.ws is not None
@@ -746,7 +923,7 @@ class Browser:
             return {"running": False, "exit_code": None, "ws_url": self._ws_url}
         rc = self.proc.poll()
         return {
-            "running": rc is None,
+            "running": rc is None and not self._dead,
             "exit_code": rc,
             "pid": self.proc.pid,
             "ws_url": self._ws_url,
