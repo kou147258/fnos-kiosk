@@ -324,7 +324,42 @@ if hb_stale; then echo STALE; else echo FRESH; fi
 
 
 # --------------------------------------------------------------------------
-# 8. 版本号一致
+# 8. 生命周期脚本健康（应用中心更新失败根因：upgrade_init 带 BOM 且不是脚本）
+# --------------------------------------------------------------------------
+def test_lifecycle_scripts():
+    cmd_dir = os.path.join(ROOT, "cmd")
+    names = sorted(n for n in os.listdir(cmd_dir)
+                   if os.path.isfile(os.path.join(cmd_dir, n)))
+    assert names, "cmd/ 目录为空"
+    bash = shutil.which("bash")
+    for n in names:
+        p = os.path.join(cmd_dir, n)
+        raw = open(p, "rb").read()
+        assert not raw.startswith(b"\xef\xbb\xbf"), \
+            "%s 带 UTF-8 BOM（fnOS 不会把它当脚本执行）" % n
+        assert b"\r\n" not in raw, "%s 含 CRLF 换行" % n
+        assert b"\x00" not in raw, "%s 含 NUL 字节" % n
+        assert raw.startswith(b"#!"), "%s 缺少 shebang" % n
+        if bash:
+            r = subprocess.run([bash, "-n", _bash_path(bash, p)], capture_output=True, text=True,
+                               encoding="utf-8", errors="replace", timeout=30)
+            assert r.returncode == 0, "%s bash -n 失败：%s" % (n, r.stderr.strip()[:200])
+    # 更新/降级入口必须无条件成功（fnOS 升级流程靠它们返回 0）
+    for n in ("upgrade_init", "downgrade_init"):
+        body = open(os.path.join(cmd_dir, n), encoding="utf-8").read()
+        assert "exit 0" in body, "%s 必须显式 exit 0" % n
+        if bash:
+            r = subprocess.run([bash, _bash_path(bash, os.path.join(cmd_dir, n))], capture_output=True,
+                               text=True, encoding="utf-8", errors="replace", timeout=30)
+            assert r.returncode == 0, \
+                "%s 直接执行返回 %s：%s" % (n, r.returncode, r.stderr.strip()[:200])
+    print("  OK 生命周期脚本健康：%d 个脚本无 BOM/CRLF、有 shebang、bash -n 通过；"
+          "upgrade_init/downgrade_init 返回 0" % len(names))
+    return True
+
+
+# --------------------------------------------------------------------------
+# 9. 版本号一致
 # --------------------------------------------------------------------------
 def test_version():
     import dash_config
@@ -347,6 +382,7 @@ def main():
         ("子进程环境", test_child_env),
         ("心跳文件", test_heartbeat),
         ("watchdog 心跳检测", test_watchdog_heartbeat),
+        ("生命周期脚本健康", test_lifecycle_scripts),
         ("版本号", test_version),
     ]
     results = []

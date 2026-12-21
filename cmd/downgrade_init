@@ -1,1 +1,3 @@
-﻿downgrade_init
+#!/bin/bash
+# 降级入口：始终放行。
+exit 0
