@@ -160,13 +160,13 @@ def test_settings_diag_fields():
 # --------------------------------------------------------------------------
 def test_version():
     import dash_config
-    assert dash_config.APP_VERSION == "0.1.63", \
-        "APP_VERSION 应为 0.1.63，实际=%s" % dash_config.APP_VERSION
+    assert dash_config.APP_VERSION == "0.1.64", \
+        "APP_VERSION 应为 0.1.64，实际=%s" % dash_config.APP_VERSION
     mf = open(os.path.join(ROOT, "manifest"), encoding="utf-8").read()
-    assert "version=0.1.63" in mf, "manifest 版本应为 0.1.63"
-    rn = os.path.join(ROOT, "RELEASE_NOTES_v0.1.63.txt")
-    assert os.path.isfile(rn), "应存在 RELEASE_NOTES_v0.1.63.txt"
-    print("  OK 版本号一致：0.1.63")
+    assert "version=0.1.64" in mf, "manifest 版本应为 0.1.64"
+    rn = os.path.join(ROOT, "RELEASE_NOTES_v0.1.64.txt")
+    assert os.path.isfile(rn), "应存在 RELEASE_NOTES_v0.1.64.txt"
+    print("  OK 版本号一致：0.1.64")
     return True
 
 

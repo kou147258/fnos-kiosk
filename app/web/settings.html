@@ -66,6 +66,15 @@
           <button data-v="180">180°</button>
           <button data-v="270">270°</button>
         </div>
+        <h3>屏幕刷新间隔</h3>
+        <div class="seg" id="seg-fb-interval">
+          <button data-v="0.5">0.5 秒（最快）</button>
+          <button data-v="1" class="active">1 秒（推荐）</button>
+          <button data-v="2">2 秒</button>
+          <button data-v="3">3 秒</button>
+          <button data-v="5">5 秒</button>
+        </div>
+        <p class="hint">渲染器多久抓取一次页面并刷到副屏。默认 <b>1 秒</b>，与飞牛「状态监视」显示器的刷新节拍一致；调小更接近实时，但每次都要 Chromium 截屏 + PIL 缩放，占用相应增加。保存后 1 秒内生效，无需重启渲染进程。</p>
         <h3>屏幕尺寸（英寸）</h3>
         <label class="field">屏幕尺寸
           <select id="set-inches">

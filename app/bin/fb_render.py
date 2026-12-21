@@ -703,6 +703,25 @@ def fetch_json(url, timeout=6):
         return json.loads(resp.read().decode("utf-8", "replace"))
 
 
+def resolve_interval(cfg_interval, cli_interval=None):
+    """v0.1.64: 计算渲染循环周期（秒）。
+
+    优先级：命令行 --interval > 配置 fb_interval > 默认 1.0。
+    配置值钳制到 [0.5, 5.0]（默认 1.0，与 fnos-dashboard 显示器每秒一帧一致）；
+    显式传 --interval 时保留旧语义（下限 1.0），便于排障时临时降频。
+    """
+    if cli_interval is not None:
+        try:
+            return min(30.0, max(1.0, float(cli_interval)))
+        except (TypeError, ValueError):
+            pass
+    try:
+        v = float(cfg_interval)
+    except (TypeError, ValueError):
+        v = 1.0
+    return min(5.0, max(0.5, v))
+
+
 class Fetcher(threading.Thread):
     def __init__(self, api, interval):
         super().__init__(daemon=True)
@@ -734,7 +753,8 @@ def main():
     # 上游 dash_http.py 始终传 --api 显式值，此默认值仅作直接调试兜底。
     ap.add_argument("--api", default="http://127.0.0.1:" +
                     os.environ.get("TRIM_SERVICE_PORT", "8280"))
-    ap.add_argument("--interval", type=float, default=2.0)
+    ap.add_argument("--interval", type=float, default=None,
+                    help="覆盖渲染周期（秒）；缺省用配置 fb_interval（默认 1.0）")
     ap.add_argument("--pages-dir", default="")
     # Chromium CDP 端口（fb_render 自己内部用，绑定 127.0.0.1 仅本机）。
     # 优先级：--cdp-port > KIOSK_CDP_PORT > http_port+1023（从 --api 解析）
@@ -825,7 +845,8 @@ def main():
         print("[fb] 写启动屏失败（%r）——fb0 可能不可写" % e, flush=True)
 
     # ---- 后台拉数据 ----
-    fetcher = Fetcher(args.api, args.interval)
+    # v0.1.64: 配置/状态轮询固定 1 秒（fb_interval 改动 1 秒内生效）
+    fetcher = Fetcher(args.api, 1.0)
     fetcher.start()
     # 等到第一份配置拉到手
     for _ in range(50):
@@ -1091,13 +1112,16 @@ def main():
     last_frame = None
     rotate = 0
     rotate_sec = 30
-    nav_interval = max(1.0, args.interval)
+    # v0.1.64: 渲染周期在循环内按配置 fb_interval 计算（resolve_interval）
 
     try:
         while True:
             now = time.time()
             _touch_hb()
             cfg = fetcher.config or {}
+            # v0.1.64: 渲染周期跟随配置 fb_interval（0.5–5.0 秒，默认 1.0），
+            # 与「状态监视」的显示器刷新节拍一致；--interval 显式传入时优先。
+            nav_interval = resolve_interval(cfg.get("fb_interval"), args.interval)
             pages = dash_pages.list_visible_pages(cfg)
             default_mode = cfg.get("default_mode", "cycle")
 
@@ -1348,7 +1372,7 @@ def main():
             except Exception as e:
                 print("[fb] 帧输出异常：%r" % e, flush=True)
 
-            time.sleep(max(0.2, nav_interval - (time.time() - now)))
+            time.sleep(max(0.05, nav_interval - (time.time() - now)))
     finally:
         try:
             browser.close()

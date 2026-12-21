@@ -311,6 +311,15 @@ document.getElementById("seg-rotate").addEventListener("click", function (e) {
   cfg.fb_rotate = parseInt(b.dataset.v, 10);
 });
 
+// v0.1.64: 屏幕刷新间隔（秒）
+document.getElementById("seg-fb-interval").addEventListener("click", function (e) {
+  var b = e.target.closest("button");
+  if (!b) return;
+  document.querySelectorAll("#seg-fb-interval button").forEach(function (x) { x.classList.remove("active"); });
+  b.classList.add("active");
+  cfg.fb_interval = parseFloat(b.dataset.v);
+});
+
 document.getElementById("seg-fit").addEventListener("click", function (e) {
   var b = e.target.closest("button");
   if (!b) return;
@@ -828,6 +837,10 @@ function fillFromCfg() {
   // seg
   document.querySelectorAll("#seg-rotate button").forEach(function (b) {
     b.classList.toggle("active", parseInt(b.dataset.v, 10) === (cfg.fb_rotate || 0));
+  });
+  var fbIv = parseFloat(cfg.fb_interval || 1);
+  document.querySelectorAll("#seg-fb-interval button").forEach(function (b) {
+    b.classList.toggle("active", Math.abs(parseFloat(b.dataset.v) - fbIv) < 0.01);
   });
   document.querySelectorAll("#seg-fit button").forEach(function (b) {
     b.classList.toggle("active", b.dataset.v === (cfg.display_fit || "stretch"));

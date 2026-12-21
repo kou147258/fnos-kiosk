@@ -16,7 +16,7 @@ import os
 import re
 import threading
 
-APP_VERSION = "0.1.63"  # 同步 manifest.version，与 fnpack 实际打包一致
+APP_VERSION = "0.1.64"  # 同步 manifest.version，与 fnpack 实际打包一致
 THEMES = ("midnight", "graphite", "emerald", "solar", "sakura", "light")
 _ID_RE = re.compile(r"[a-z0-9_-]{1,32}")
 _URL_RE = re.compile(r"^https?://[^\s]{1,2048}$", re.IGNORECASE)
@@ -140,6 +140,7 @@ DEFAULT_CONFIG = {
     "rotate_seconds": 30,
     "fb_enabled": False,
     "fb_rotate": 0,
+    "fb_interval": 1.0,        # v0.1.64 渲染循环周期（秒，0.5–5.0）：默认 1.0，与状态监视显示器一致
     "display_fit": "stretch",  # 默认填满 fb（解决 16:9 内容在 4:3 fb 上的 letterbox + 让 zoom 立刻可见）
     "display_zoom": 1.0,       # URL 页面缩放（1.0=原始，>1 放大（页面 CSS 像素更少 → 内容看起来更大），<1 缩小）
     "screen_inches": 0,
@@ -350,6 +351,7 @@ class Config:
         # 数值类
         out["rotate_seconds"] = _clip_int(out.get("rotate_seconds"), 5, 300, 30)
         out["fb_rotate"] = out.get("fb_rotate") if out.get("fb_rotate") in (0, 90, 180, 270) else 0
+        out["fb_interval"] = _clip_float(out.get("fb_interval"), 0.5, 5.0, 1.0)
         out["screen_inches"] = _clip_float(out.get("screen_inches"), 0.0, 200.0, 0.0)
         out["browser_timeout"] = _clip_int(out.get("browser_timeout"), 5, 120, 30)
         out["browser_scale"] = _clip_float(out.get("browser_scale"), 0.5, 3.0, 1.0)
@@ -435,6 +437,8 @@ class Config:
             if rotate not in (0, 90, 180, 270):
                 return False, "显示方向仅支持 0/90/180/270"
             clean["fb_rotate"] = rotate
+        if "fb_interval" in patch:
+            clean["fb_interval"] = _clip_float(patch["fb_interval"], 0.5, 5.0, 1.0)
         if "display_fit" in patch:
             v = str(patch["display_fit"] or "").lower()
             if v not in ("contain", "cover", "stretch"):

@@ -1,0 +1,38 @@
+v0.1.64 (2026-12-21)
+
+屏幕刷新频率与「状态监视」对齐 1 秒，并可调得更快
+
+1. 渲染周期默认 2 秒 → 1 秒
+   - fb_render.py 新增 resolve_interval(cfg_interval, cli_interval=None)：
+     优先级 命令行 --interval > 配置 fb_interval > 默认 1.0。
+   - 配置 fb_interval 钳制到 0.5–5.0 秒（默认 1.0），与飞牛「状态监视」
+     的渲染器同样每秒抓一帧刷到副屏。
+   - 显式传 --interval 时保留旧语义（下限 1.0、上限 30），方便排障时
+     临时降频；缺省不再传参，完全由配置驱动（argparse default=None）。
+   - Fetcher 固定每 1 秒轮询一次配置 / 状态，改刷新间隔后 1 秒内生效，
+     无需重启渲染进程。
+   - 循环节拍下限由 0.2 秒放宽到 0.05 秒，0.5 秒档位才能真的跑到。
+
+2. 设置页新增「显示 → 屏幕刷新间隔」
+   - 选项：0.5 秒（最快）/ 1 秒（推荐，默认）/ 2 秒 / 3 秒 / 5 秒。
+   - 写入配置 fb_interval，由 dash_config 白名单校验（0.5–5.0，非法回落 1.0）；
+     回填时按当前值高亮对应按钮。
+
+变更文件：
+- app/bin/fb_render.py      (resolve_interval；--interval default=None；Fetcher 固定 1s；循环按配置重算节拍)
+- app/bin/dash_config.py    (新增 fb_interval：默认 1.0，_sanitize / update 均钳制 0.5–5.0；版本号 0.1.63 → 0.1.64)
+- app/web/settings.html     (显示 → 屏幕刷新间隔 分段控件)
+- app/web/assets/settings.js(绑定 seg-fb-interval 点击写入 + 回填高亮)
+- manifest                  (version=0.1.64)
+- test_v0164.py             (新增：本次改动的回归测试)
+- README.md / CONTRIBUTING.md
+- com.fnos.kiosk.fpk        (重打包)
+
+装完应该看到什么：
+- 设置页「显示」里出现「屏幕刷新间隔」，默认高亮「1 秒（推荐）」
+- /api/status 的 config 里出现 "fb_interval": 1.0
+- fb.log 里出现 [fb] v0.1.64 … 启动 banner
+- 页面上的秒级时钟 / 实时数据每秒刷新一次，观感与「状态监视」显示器一致
+- 选「0.5 秒」保存后 1 秒内变快；改回「5 秒」立即变慢，渲染进程不重启
+
+完整变更日志：https://github.com/kou147258/fnos-kiosk/commits/master

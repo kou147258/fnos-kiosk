@@ -5,7 +5,7 @@
 沿用 [fnos-dashboard](https://github.com/kou147258/fnos-dashboard) 的 FPK 沙箱架构
 （沙箱用户、udev 收紧 fb0、仅本机管理面、CGI 反代、单进程 fb 渲染器）。
 
-> 📦 **当前版本：[v0.1.63](https://github.com/kou147258/fnos-kiosk/releases/tag/v0.1.63)** · 单一 release、单一版本号
+> 📦 **当前版本：[v0.1.64](https://github.com/kou147258/fnos-kiosk/releases/tag/v0.1.64)** · 单一 release、单一版本号
 
 ---
 
@@ -19,7 +19,7 @@
 
 ---
 
-## ✅ 已实现功能（v0.1.63）
+## ✅ 已实现功能（v0.1.64）
 
 | | |
 |---|---|
@@ -69,7 +69,7 @@ Chromium 是唯一的外部重量级依赖；**Python 代码零第三方包**，
 
 ---
 
-## 🎯 推荐用法（v0.1.63 默认配置的最佳场景）
+## 🎯 推荐用法（v0.1.64 默认配置的最佳场景）
 
 **场景：NAS 副屏显示某个 dashboard（HA / Grafana / 自建监控页）**
 
@@ -85,7 +85,7 @@ Chromium 是唯一的外部重量级依赖；**Python 代码零第三方包**，
 如果 dashboard 在副屏上**只看到 4 张卡**（2×2 而不是 6 卡），最常见原因就是 **chromium auto-detect 把它当 1.25× DPR 缩成 1024 宽**。v0.1.62 已加 `Emulation.setDeviceMetricsOverride 1280x720 dpr=1.0` 把这条链路钉死，fb.log 里能看到这一行 banner：
 
 ```
-[fb] v0.1.63 fb_render starting
+[fb] v0.1.64 fb_render starting
 [fb] 1024x768 stride=4096
 [fb] 字体: latin=... cjk=/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf
 [fb] 启动中屏已写入 fb0（Chromium 还没起来，正在初始化）
@@ -232,7 +232,7 @@ URL 页面 `display_fit` 写死为 `stretch`（覆盖用户配置）—— fb4:3
 - Chromium 进程会持续占用约 200 ~ 400 MB 内存（与目标页面复杂度相关），建议 NAS 内存 ≥ 2 GB
 - WebGL、视频硬解等高负载页面在 headless 下可能掉帧
 - 单 Chromium 实例：所有页面共享同一标签页
-- fb 渲染器轮询截图 / blit 间隔默认 1 s（可在 `fb_render.py` 调整 `nav_interval`）
+- fb 渲染器轮询截图 / blit 间隔默认 1 s（设置页「显示 → 屏幕刷新间隔」可选 0.5–5 s，写配置 `fb_interval`；`--interval` 可临时覆盖，下限 1 s）
 - headless Chromium 不支持触屏事件；fb0 触屏点击不会被转发到浏览器（已知 TODO）
 
 ---
@@ -258,7 +258,7 @@ fnos-kiosk/
 ├── tools/
 │   ├── make_icons.py
 │   └── pack_fpk.py
-├── manifest                  # 当前版本 v0.1.63
+├── manifest                  # 当前版本 v0.1.64
 ├── CONTRIBUTING.md
 └── README.md
 ```
@@ -267,16 +267,16 @@ fnos-kiosk/
 
 ## 📜 版本
 
-**当前唯一发布版本：v0.1.63**（2026-12-21）。
+**当前唯一发布版本：v0.1.64**（2026-12-21）。
 
-v0.1.63 主要修改：
-1. **Chromium 重建路径统一** —— 改「页面缩放 / 窗口尺寸」触发的重建此前漏了 `Emulation.setDeviceMetricsOverride`（会退回 DPR 1.25 的窄视口），而且重建后没更新当前窗口尺寸，下一次 Chromium 死亡重建会用启动时的旧尺寸；现在所有重建分支都重新钳制视口并更新尺寸，还会强制刷新首帧。仅改屏幕旋转不再多余重启 Chromium（旋转本来就只是 PIL 贴图阶段的处理）
-2. **Chromium 日志改由本进程管道接管**（`ChromiumLogSink`）—— 运行期超 8MB 立即轮转（以前只在启动 Chromium 时轮转，长时间不重启会继续涨；顺带清掉了 `start()` 里重复打开日志、泄漏 fd 的旧代码）。读线程永远只负责排空管道，写盘失败也不会把 Chromium 堵死
-3. **诊断接口 / 设置页补关键指标** —— `/api/fb/diag` 新增 `hb_age_sec` / `hb_stale`（`var/fb.hb` 心跳距今秒数，超过 180 秒标记陈旧）、`fb_log_bytes` / `fb_chromium_log_bytes`、`fb0_effective_writable`（以实际 `r+b` 打开 `/dev/fb0` 为准，避免 `in_video_group=false` 却 `fb0_writable=true` 的误导），设置页一键诊断同步展示
+v0.1.64 主要修改：
+1. **屏幕刷新周期默认 2 秒 → 1 秒** —— 渲染循环改用 `resolve_interval()` 计算节拍：优先命令行 `--interval`，否则读配置 `fb_interval`（默认 1.0，与飞牛「状态监视」显示器的每秒一帧同节奏）；`Fetcher` 固定每 1 秒拉一次配置 / 状态，改间隔 1 秒内生效；循环节拍下限由 0.2 秒放宽到 0.05 秒
+2. **设置页新增「显示 → 屏幕刷新间隔」** —— 可选 0.5（最快）/ 1（推荐，默认）/ 2 / 3 / 5 秒，写入配置 `fb_interval`（服务端白名单钳制到 0.5–5.0 秒，非法值回落 1.0），保存后无需重启渲染进程
+3. **`--interval` 保留为覆盖项** —— 显式传给 fb_render 时仍按旧语义生效（下限 1.0、上限 30），方便排障时临时降频；缺省不再传参，改由配置驱动
 
-v0.1.62 的卡死链修复全部保留（禁 D-Bus、WS 发送超时判死、心跳 + watchdog、启动清场、日志轮转、HOME 可写），以及 `upgrade_init` / `downgrade_init` 生命周期脚本修复（应用中心更新报「执行脚本出错」）。
+v0.1.63 的修复全部保留（Chromium 重建路径统一钳制视口 + 更新尺寸、日志经 `ChromiumLogSink` 管道即时轮转、诊断接口补心跳 / 日志体积 / fb0 实际可写），连同 v0.1.62 的卡死链修复（禁 D-Bus、WS 发送超时判死、心跳 + watchdog、启动清场、日志轮转、HOME 可写）与 `upgrade_init` / `downgrade_init` 生命周期脚本修复。
 
-历史 release notes 已清除——本仓库只维护一个版本，当前统一从 v0.1.63 起开始用。
+历史 release notes 已清除——本仓库只维护一个版本，当前统一从 v0.1.64 起开始用。
 
 ---
 
