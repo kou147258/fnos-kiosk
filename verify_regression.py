@@ -113,7 +113,7 @@ print(f'  FPK sha256: {fpk_hash}')
 
 import urllib.request, json
 try:
-    url = 'https://api.github.com/repos/kou147258/fnos-kiosk/releases/tags/v0.1.41'
+    url = 'https://api.github.com/repos/kou147258/fnos-kiosk/releases/tags/v' + ver
     req = urllib.request.Request(url, headers={'Accept': 'application/vnd.github+json'})
     with urllib.request.urlopen(req, timeout=15) as resp:
         data = json.loads(resp.read())

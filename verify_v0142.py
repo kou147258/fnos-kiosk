@@ -92,8 +92,8 @@ checks = [
     ('match_fb 仍然支持（向后兼容）', 'match_fb', True),
     ('×1.25 计算常量', 'W * 1.25', True),
     ('default match_fb_wide（两处）', 'match_fb_wide', True),
-    ('set_kiosk_css 仍工作', '__kioskFit', True),
-    ('auto-fit body.style.zoom', 'body.style.zoom=', True),
+    ('set_kiosk_css 仍工作', '__kiosk_injected_css', True),
+    ('auto-fit 主体（__kioskApplyZoom）', '__kioskApplyZoom', True),
     ('debug indicator', '__kiosk_fit_dbg', True),
     ('MutationObserver', 'MutationObserver', True),
     ('set_page 幂等', 'new_url != old_url', True),
@@ -122,7 +122,8 @@ for name, needle, expected in checks:
 print()
 print('=== 9. GitHub Release 一致性 ===')
 try:
-    url = 'https://api.github.com/repos/kou147258/fnos-kiosk/releases/tags/v0.1.42'
+    ver_now = re.search(r'version=(\d+\.\d+\.\d+)', open('manifest','rb').read().decode('utf-8')).group(1)
+    url = 'https://api.github.com/repos/kou147258/fnos-kiosk/releases/tags/v' + ver_now
     req = urllib.request.Request(url, headers={'Accept':'application/vnd.github+json'})
     with urllib.request.urlopen(req, timeout=15) as resp:
         data = json.loads(resp.read())

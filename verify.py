@@ -69,7 +69,7 @@ print()
 print('=== 5. 关键修改点验证 ===')
 src_browser = open('app/bin/dash_browser.py','rb').read().decode('utf-8')
 checks = [
-    ('body.style.zoom (auto-fit 主体)', 'body.style.zoom='),
+    ('auto-fit 主体（__kioskApplyZoom + transform scale）', '__kioskApplyZoom'),
     ('no de.style.zoom (v0.1.40 bug)', 'de.style.zoom='),
     ('MutationObserver (SPA 支持)', 'MutationObserver'),
     ('debug indicator (__kiosk_fit_dbg)', '__kiosk_fit_dbg'),
@@ -119,7 +119,7 @@ print()
 print('=== 7. release 资产匹配 ===')
 import urllib.request, json
 try:
-    url = 'https://api.github.com/repos/kou147258/fnos-kiosk/releases/tags/v0.1.41'
+    url = 'https://api.github.com/repos/kou147258/fnos-kiosk/releases/tags/v' + ver_manifest
     req = urllib.request.Request(url, headers={'Accept':'application/vnd.github+json'})
     with urllib.request.urlopen(req, timeout=15) as resp:
         data = json.loads(resp.read())
