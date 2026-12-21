@@ -21,7 +21,7 @@ open http://127.0.0.1:8280/
 
 ---
 
-## 🧱 模块划分（v0.1.62 当前架构）
+## 🧱 模块划分（v0.1.63 当前架构）
 
 - **`dash_http.py`** —— HTTP 路由（设置页 / 配置 / 页面 CRUD / 诊断接口）。管理面 127.0.0.1 限制是项目安全模型核心，**不要去掉**。
 - **`dash_browser.py`** —— Chromium 生命周期 + **纯标准库 WebSocket**（RFC 6455）+ CDP 协议。
@@ -31,10 +31,14 @@ open http://127.0.0.1:8280/
   v0.1.62 新增：`WSClient.send_text()` 发送超时（防 `sendall` 永久阻塞）、`Browser._child_env()`
   （禁 D-Bus + HOME 指可写目录）、`Browser._kill_stale_chromium()`（启动前清场）、
   `Browser._rotate_log()`（日志轮转）、`Browser._dead` 判死标记（发送失败 → `alive()` 为 False → 主循环重建）。
+  v0.1.63 新增：`ChromiumLogSink` —— Chromium 的 stdout/stderr 经管道交给后台线程写入，
+  运行期超 8MB 即时轮转（保留尾部 1MB），写盘失败也不阻塞管道。
 - **`fb_render.py`** —— fb 渲染循环 + `BrowserCanvas`（截图解码 / 缩放 / 旋转 / stretch）。
   修改 PIL 后端请保留 fallback。
   v0.1.62 新增：模块级 `heartbeat_path()` / `touch_heartbeat()` —— 每秒刷新 `var/fb.hb`，
   供 watchdog 区分「进程活着」和「进程卡死」。
+  v0.1.63：`_clamp_viewport()` 在所有 Chromium 重建分支（窗口尺寸变化 / 死亡重建）共享；
+  重建后更新 `win_w/win_h` 并重置 `last_frame`；仅改屏幕旋转不再重启 Chromium。
 - **`dash_config.py`** —— 配置白名单是项目的安全基线，所有外部输入必须过 `_sanitize`。
   v0.1.62 扩展：URL 页强制 `_fit_mode = "stretch"`、`_sanitize` 接受 `match_dashboard` / `match_fb_wide` /
   `url_desktop` 字面量 + `url_viewport_size` 列表。
@@ -48,6 +52,7 @@ open http://127.0.0.1:8280/
 
 - [ ] `python3 -m py_compile app/bin/*.py` 全部通过
 - [ ] `python3 test_v0162.py` 全绿（WS 发送超时 / 判死 / 日志轮转 / 旧实例清场 / 心跳 / watchdog 判定 / 版本号）
+- [ ] `python3 test_v0163.py` 全绿（日志管道运行期轮转 / 重建路径 / 诊断指标）
 - [ ] `bash -n cmd/main` 语法通过
 - [ ] `python3 app/bin/dash_http.py --port 8280 --web app/web` 能启动
 - [ ] `curl http://127.0.0.1:8280/api/status` 返回 ok
@@ -85,4 +90,4 @@ open http://127.0.0.1:8280/
 2. 本地通过自检清单
 3. 提交 PR 描述：动机 + 改动点 + 是否影响向后兼容
 4. 等 review + merge
-5. **当前维护策略：单版本策略**——本项目当前只维护 v0.1.62 一个 release，PR 合并后发 v0.1.63 覆盖式发布，不会保留多版本历史。
+5. **当前维护策略：单版本策略**——本项目当前只维护 v0.1.63 一个 release，PR 合并后发下一版覆盖式发布，不会保留多版本历史。

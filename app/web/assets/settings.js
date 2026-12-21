@@ -412,8 +412,10 @@ document.getElementById("btn-fb-diag").addEventListener("click", function () {
         lines.push("权限: " + (d.fb0_mode_octal || "?") +
                    "  uid=" + (d.fb0_uid || "?") +
                    "  gid=" + (d.fb0_gid || "?"));
+        var effW = (d.fb0_effective_writable != null) ? d.fb0_effective_writable : d.fb0_writable;
         lines.push("可读: " + (d.fb0_readable ? "✓" : "✗") +
-                   "  可写: " + (d.fb0_writable ? "✓" : "✗"));
+                   "  实际可写: " + (effW ? "✓" : "✗") +
+                   (d.fb0_writable_error ? "（" + d.fb0_writable_error + "）" : ""));
         lines.push("规格: " + (d.fb0_virtual_size || "?") + " @ " +
                    (d.fb0_bpp || "?") + "bpp");
       }
@@ -430,6 +432,12 @@ document.getElementById("btn-fb-diag").addEventListener("click", function () {
         "运行中 (PID " + d.fb_render_pid + ")" :
         "未运行" + (d.fb_render_pid ? "（残留 PID " + d.fb_render_pid + "）" : "")));
       lines.push("watchdog: " + (d.watchdog_alive ? "运行中" : "未运行"));
+      lines.push("心跳 fb.hb: " + (d.hb_exists ?
+        ((d.hb_age_sec != null ? d.hb_age_sec + " 秒前" : "存在") +
+         (d.hb_stale ? "（超过 180 秒，疑似卡死）" : "（新鲜）")) : "✗ 不存在"));
+      lines.push("fb.log: " + (d.fb_log_bytes != null ? d.fb_log_bytes + " 字节" : "?") +
+                 "  fb_chromium.log: " + (d.fb_chromium_log_bytes != null ?
+                   d.fb_chromium_log_bytes + " 字节" : "?"));
       lines.push("");
       // 依赖
       lines.push("=== 依赖 ===");

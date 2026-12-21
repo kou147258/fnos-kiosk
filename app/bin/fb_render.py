@@ -955,6 +955,18 @@ def main():
             user_data_dir=default_profile,
         )
 
+    def _clamp_viewport(br, w, h):
+        # v0.1.63：重建 Chromium 后也必须重新钳制视口（v0.1.60 的修正在
+        # 首次启动时做了，但中途重建分支漏了——headless=new 又会按系统
+        # auto-detect DPR ~1.25 把 inner viewport 缩窄）。
+        try:
+            br.set_viewport(w, h, dpr=1.0)
+            print("[fb] Emulation.setDeviceMetricsOverride %dx%d dpr=1.0" % (w, h),
+                  flush=True)
+        except Exception as e:
+            print("[fb] set_viewport 失败：%r（fallback 到 default viewport）" % e,
+                  flush=True)
+
     # Chromium 启动重试：backoff 5s → 10s → 15s 上限（用户装好 chromium 后
     # 最多等 15s 就能看到画面，不需要等 30s）
     _retry_delays = [5, 10, 15]
@@ -1030,13 +1042,8 @@ def main():
             # v0.1.60: 显式钳制 inner viewport + DPR=1.0。绕过 chromium headless=new
             # auto-detect DPR 偷 viewport 的关键——不加这一步，--window-size=1280
             # 在某些 headless 模式下会被 auto-detected DPR 1.25 缩成 inner 1024。
-            try:
-                browser.set_viewport(win_w, win_h, dpr=1.0)
-                print("[fb] Emulation.setDeviceMetricsOverride %dx%d dpr=1.0" % (win_w, win_h),
-                      flush=True)
-            except Exception as e:
-                print("[fb] set_viewport 失败：%r（fallback 到 default viewport）" % e,
-                      flush=True)
+            # v0.1.63：抽成 _clamp_viewport，首次启动与所有重建分支共用。
+            _clamp_viewport(browser, win_w, win_h)
             print("[fb] Chromium ready (window=%dx%d)" % (win_w, win_h),
                   flush=True)
             break
@@ -1187,38 +1194,40 @@ def main():
                 zoom_now = 1.0
             new_w = max(320, int(new_w / zoom_now))
             new_h = max(240, int(new_h / zoom_now))
-            # 窗口尺寸或旋转变了，都需要重建 Browser（rotate 用 PIL 旋转贴图；
-            # 尺寸用 Chromium 重新启动确保截图大小正确）
-            cur_w, cur_h = browser.window[0], browser.window[1]
-            need_restart = (new_w, new_h) != (cur_w, cur_h)
+            # v0.1.63：旋转变了只在 PIL 贴图阶段旋转（to_bgra(rotate)），
+            # 不再为此把一个健康的 Chromium 重启一遍；只有窗口尺寸变了才重建。
             if new_rotate != rotate:
                 rotate = new_rotate
-                need_restart = True
+            cur_w, cur_h = browser.window[0], browser.window[1]
+            need_restart = (new_w, new_h) != (cur_w, cur_h)
             if need_restart:
-                if (new_w, new_h) != (cur_w, cur_h):
-                    print("[fb] 窗口尺寸变化，重启 Chromium (%dx%d → %dx%d)" %
-                          (cur_w, cur_h, new_w, new_h),
-                          flush=True)
-                    browser.close()
-                    browser = Browser(
-                        window=(new_w, new_h),
-                        port=args.cdp_port,
-                        chromium_path=cfg.get("browser_path", ""),
-                        scale=float(cfg.get("browser_scale", 1.0)),
-                        timeout=int(cfg.get("browser_timeout", 30)),
-                        hide_cursor=bool(cfg.get("hide_cursor", True)),
-                        user_data_dir=default_profile,
-                    )
-                    try:
-                        browser.start(log_path=log_path)
-                        browser.connect()
-                        canvas = BrowserCanvas(W, H, browser, page_store,
-                                              http_port=_http_port)
-                        canvas.set_page(pages[0],
-                                        kiosk_css=cfg.get("url_kiosk_css", ""))
-                    except Exception as e:
-                        print("[fb] Chromium 重建失败：%r" % e, flush=True)
-                        break
+                print("[fb] 窗口尺寸变化，重启 Chromium (%dx%d → %dx%d)" %
+                      (cur_w, cur_h, new_w, new_h),
+                      flush=True)
+                browser.close()
+                browser = Browser(
+                    window=(new_w, new_h),
+                    port=args.cdp_port,
+                    chromium_path=cfg.get("browser_path", ""),
+                    scale=float(cfg.get("browser_scale", 1.0)),
+                    timeout=int(cfg.get("browser_timeout", 30)),
+                    hide_cursor=bool(cfg.get("hide_cursor", True)),
+                    user_data_dir=default_profile,
+                )
+                try:
+                    browser.start(log_path=log_path)
+                    browser.connect()
+                    # v0.1.63：重建后更新当前尺寸 + 重新钳制视口，并强制刷新首帧
+                    win_w, win_h = new_w, new_h
+                    _clamp_viewport(browser, win_w, win_h)
+                    last_frame = None
+                    canvas = BrowserCanvas(W, H, browser, page_store,
+                                          http_port=_http_port)
+                    canvas.set_page(pages[0],
+                                    kiosk_css=cfg.get("url_kiosk_css", ""))
+                except Exception as e:
+                    print("[fb] Chromium 重建失败：%r" % e, flush=True)
+                    break
 
             # 缩放：分辨率自适应（与 fnos-dashboard 同套）
             res_scale = min(W / 1280.0, H / 800.0)
@@ -1263,6 +1272,10 @@ def main():
                       % (main._restart_attempts, delay), flush=True)
                 try:
                     # 重建 Browser 实例（start_new_session 后的旧 Chromium 已死透）
+                    try:
+                        browser.close()
+                    except Exception:
+                        pass
                     browser = Browser(
                         window=(win_w, win_h),
                         port=args.cdp_port,
@@ -1274,6 +1287,9 @@ def main():
                     )
                     browser.start(log_path=log_path)
                     browser.connect()
+                    # v0.1.63：重建后同样要重新钳制视口（win_w/win_h 已在尺寸变化时更新）
+                    _clamp_viewport(browser, win_w, win_h)
+                    last_frame = None
                     canvas = BrowserCanvas(W, H, browser, page_store,
                                           http_port=_http_port)
                     canvas.set_page(pages[0] if pages else None,
@@ -1287,8 +1303,8 @@ def main():
                         from PIL import ImageDraw
                         ImageDraw.Draw(canvas.img).text(
                             (20, 20),
-                            "Chromium 启动失败（#%d）：%s\n请检查 /var/apps/com.fnos.kiosk/var/fb_chromium.log"
-                            % (main._restart_attempts, str(e)[:60]),
+                            "Chromium 启动失败（#%d）：%s\n请检查 %s"
+                            % (main._restart_attempts, str(e)[:60], log_path),
                             fill=pal["danger"])
                         fb.blit(canvas.to_bgra(rotate))
                     except Exception:

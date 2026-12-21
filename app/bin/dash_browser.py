@@ -286,6 +286,128 @@ def find_chromium_simple(custom_path=""):
     return path
 
 
+def _rotate_log_file(path, max_bytes=8 * 1024 * 1024, keep_bytes=1024 * 1024):
+    """把超限的日志文件截断为「标记 + 尾部 keep_bytes」。
+
+    v0.1.62：fb_chromium.log 实测 3 个月长到 **48MB** —— 99% 是
+    「SSL handshake failed … net_error -101」噪声（每 30 秒页面轮转 2 条，
+    共 242658 条），不是崩溃。不轮转的话一年就是 180MB。
+    """
+    try:
+        if not path or not os.path.exists(path):
+            return False
+        if os.path.getsize(path) <= max_bytes:
+            return False
+        with open(path, "rb") as f:
+            f.seek(-keep_bytes, os.SEEK_END)
+            tail = f.read()
+        with open(path, "wb") as f:
+            f.write(b"=== fb_chromium.log truncated by fnos-kiosk ===\n")
+            f.write(tail)
+        return True
+    except OSError:
+        return False
+
+
+class ChromiumLogSink:
+    """Chromium stderr 的受限日志写入器（v0.1.63）。
+
+    以前把 Chromium 的 stdout/stderr 直接重定向到 fb_chromium.log：
+    - 只在 start() 时轮转一次，长时间不重启（比如一个月没崩）仍会一路涨；
+    - 运行期也不能直接截断——Chromium 的 fd 偏移还停在旧位置，后续写入
+      会留下大段空洞。
+    现在由本进程用管道接管子进程输出，后台线程按行写入文件，超过上限时
+    保留尾部轮转；读线程永远只管排空管道，写盘失败也不会让它停下
+    （否则管道写满会把 Chromium 卡死）。
+    """
+
+    def __init__(self, path, max_bytes=8 * 1024 * 1024, keep_bytes=1024 * 1024):
+        self.path = path
+        self.max_bytes = int(max_bytes)
+        self.keep_bytes = int(keep_bytes)
+        self._lock = threading.Lock()
+        self._f = None
+        self._size = 0
+        self._pipe = None
+        self._thread = None
+        self._stop = False
+
+    def start(self, pipe):
+        self._pipe = pipe
+        self._open_append(rotate_first=True)
+        self._thread = threading.Thread(target=self._drain, daemon=True)
+        self._thread.start()
+
+    def _open_append(self, rotate_first=False):
+        if rotate_first:
+            _rotate_log_file(self.path, self.max_bytes, self.keep_bytes)
+        try:
+            self._f = open(self.path, "ab")
+            self._size = os.path.getsize(self.path)
+        except OSError:
+            self._f = None
+
+    def _drain(self):
+        pipe = self._pipe
+        while not self._stop:
+            try:
+                chunk = pipe.readline()
+            except Exception:
+                break
+            if not chunk:
+                break
+            self.write(chunk)
+        try:
+            pipe.close()
+        except Exception:
+            pass
+
+    def write(self, data):
+        """写一段日志（线程安全）。超过上限时轮转为「标记 + 尾部」。"""
+        if not data:
+            return
+        with self._lock:
+            if self._f is None:
+                return
+            try:
+                self._f.write(data)
+                self._f.flush()
+                self._size += len(data)
+            except OSError:
+                return
+            if self._size > self.max_bytes:
+                try:
+                    self._f.close()
+                except OSError:
+                    pass
+                self._f = None
+                self._open_append(rotate_first=True)
+
+    def stop(self):
+        """停止读线程并关闭文件。"""
+        self._stop = True
+        # 关闭读端让阻塞中的 readline 退出（子进程应已先终止）
+        pipe, self._pipe = self._pipe, None
+        if pipe is not None:
+            try:
+                pipe.close()
+            except Exception:
+                pass
+        th, self._thread = self._thread, None
+        if th is not None and th.is_alive():
+            try:
+                th.join(timeout=1.0)
+            except RuntimeError:
+                pass
+        with self._lock:
+            if self._f is not None:
+                try:
+                    self._f.close()
+                except OSError:
+                    pass
+                self._f = None
+
+
 class Browser:
     """headless Chromium 生命周期管理 + 一条 CDP WebSocket。"""
 
@@ -315,6 +437,8 @@ class Browser:
         # 这时进程可能还在（pid 存活），但已经没法再用了。置位后 alive() 返回
         # False，fb_render 主循环就会走「Chromium 重建」分支原地换一个新的。
         self._dead = False
+        # v0.1.63：Chromium 日志由本进程管道接管（见 ChromiumLogSink）
+        self._log_sink = None
 
     # ---- 视口钳制（v0.1.60）----
     def set_viewport(self, width, height, dpr=1.0):
@@ -410,26 +534,8 @@ class Browser:
 
     @staticmethod
     def _rotate_log(path, max_bytes=8 * 1024 * 1024, keep_bytes=1024 * 1024):
-        """Chromium stderr 日志轮转：超限时截断并保留尾部。
-
-        v0.1.62：fb_chromium.log 实测 3 个月长到 **48MB** —— 99% 是
-        「SSL handshake failed … net_error -101」噪声（每 30 秒页面轮转 2 条，
-        共 242658 条），不是崩溃。不轮转的话一年就是 180MB。
-        """
-        try:
-            if not path or not os.path.exists(path):
-                return False
-            if os.path.getsize(path) <= max_bytes:
-                return False
-            with open(path, "rb") as f:
-                f.seek(-keep_bytes, os.SEEK_END)
-                tail = f.read()
-            with open(path, "wb") as f:
-                f.write(b"=== fb_chromium.log truncated by fnos-kiosk ===\n")
-                f.write(tail)
-            return True
-        except OSError:
-            return False
+        """Chromium stderr 日志轮转：超限时截断并保留尾部（v0.1.62 接口保留）。"""
+        return _rotate_log_file(path, max_bytes, keep_bytes)
 
     def _child_env(self):
         """构造 Chromium 子进程的环境变量。
@@ -459,6 +565,13 @@ class Browser:
     def start(self, log_path=None):
         # v0.1.62：重新起一个 Chromium = 之前的判死作废
         self._dead = False
+        # v0.1.63：若上一次日志管道还没收尾，先关掉，避免 fd 泄漏
+        old_sink, self._log_sink = self._log_sink, None
+        if old_sink is not None:
+            try:
+                old_sink.stop()
+            except Exception:
+                pass
         exe, finfo = find_chromium(self.chromium_path)
         if not exe:
             raise RuntimeError(
@@ -513,31 +626,18 @@ class Browser:
             "--remote-debugging-address=127.0.0.1",
             "about:blank",
         ]
-        log_path_actual = log_path
-        if log_path:
-            try:
-                self._rotate_log(log_path)
-                log = open(log_path, "ab")
-            except OSError:
-                # fb_chromium.log 打不开时退化到 fb.log
-                try:
-                    alt = os.path.join(os.path.dirname(log_path) or ".",
-                                       "fb.log")
-                    log = open(alt, "ab")
-                    log_path_actual = alt
-                except OSError:
-                    log = subprocess.DEVNULL
+        # v0.1.63：日志统一由 ChromiumLogSink 通过管道写入（单一写者、可在
+        # 运行期安全轮转）。以前这里先 open 一次又丢掉（泄漏 fd），随后
+        # 重开；且运行期无法轮转。
+        log_target = log_path or os.environ.get("KIOSK_CHROMIUM_LOG") or ""
+        sink = None
+        if log_target:
+            sink = ChromiumLogSink(log_target)
+            child_stdout = subprocess.PIPE
+            child_stderr = subprocess.STDOUT
         else:
-            log_path = os.environ.get("KIOSK_CHROMIUM_LOG")  # 可选日志文件
-        log = subprocess.DEVNULL
-        log_file = None
-        if log_path:
-            try:
-                # append 模式：fb_render 重启 Chromium 时 stderr 会续上
-                log_file = open(log_path, "ab")
-                log = log_file
-            except OSError:
-                log = subprocess.DEVNULL
+            child_stdout = subprocess.DEVNULL
+            child_stderr = subprocess.DEVNULL
         # 清理 stale SingletonLock：上一次 Chromium 崩溃时可能没释放锁，
         # 导致下次启动失败（exit=21 或 singleton lock 错）
         for lock_name in ("SingletonLock", "SingletonCookie", "SingletonSocket"):
@@ -555,11 +655,15 @@ class Browser:
         try:
             self.proc = subprocess.Popen(
                 args, stdin=subprocess.DEVNULL,
-                stdout=log, stderr=log,
+                stdout=child_stdout, stderr=child_stderr,
                 env=env, start_new_session=True)
-        finally:
-            # 不关 log_file——故意让 Chromium 持续往里写
-            pass
+        except Exception:
+            if sink is not None:
+                sink.stop()
+            raise
+        self._log_sink = sink
+        if sink is not None and self.proc.stdout is not None:
+            sink.start(self.proc.stdout)
         # 等待 /json/version 可访问
         deadline = time.time() + 20
         while time.time() < deadline:
@@ -640,6 +744,13 @@ class Browser:
             except Exception:
                 pass
             self.proc = None
+        # v0.1.63：子进程结束后再停日志线程/关文件
+        sink, self._log_sink = self._log_sink, None
+        if sink is not None:
+            try:
+                sink.stop()
+            except Exception:
+                pass
 
     def _reader(self):
         try:

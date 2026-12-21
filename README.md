@@ -5,7 +5,7 @@
 沿用 [fnos-dashboard](https://github.com/kou147258/fnos-dashboard) 的 FPK 沙箱架构
 （沙箱用户、udev 收紧 fb0、仅本机管理面、CGI 反代、单进程 fb 渲染器）。
 
-> 📦 **当前版本：[v0.1.62](https://github.com/kou147258/fnos-kiosk/releases/tag/v0.1.62)** · 单一 release、单一版本号
+> 📦 **当前版本：[v0.1.63](https://github.com/kou147258/fnos-kiosk/releases/tag/v0.1.63)** · 单一 release、单一版本号
 
 ---
 
@@ -19,7 +19,7 @@
 
 ---
 
-## ✅ 已实现功能（v0.1.62）
+## ✅ 已实现功能（v0.1.63）
 
 | | |
 |---|---|
@@ -38,8 +38,8 @@
 | **自愈 watchdog** | 渲染进程崩溃 / Chromium 启动失败自动重试；fb0 不可读也持续重试 |
 | **卡死自愈** | fb_render 每秒写心跳文件；watchdog 发现心跳停更超 3 分钟 → 强制结束卡死进程并重拉（不用等 NAS 重启） |
 | **Chromium 稳定** | 启动前清掉占端口/复用同一 profile 的旧实例；禁用 D-Bus（fnOS 上没有可用 D-Bus，Chromium 会因此 FATAL abort）|
-| **日志轮转** | `fb_chromium.log` 超 8MB 自动截断保留尾部 1MB，不会一年涨到 180MB |
-| **诊断 API** | `/api/fb/diag` 一键诊断 fb0 权限 / 进程 / Chromium / PIL / profile |
+| **日志轮转** | `fb_chromium.log` 由本进程管道接管，运行期超 8MB 立即截断保留尾部 1MB（不只是启动时），不会一年涨到 180MB |
+| **诊断 API** | `/api/fb/diag` 一键诊断 fb0 权限 / 进程 / Chromium / PIL / profile，并给出心跳年龄（`hb_age_sec`/`hb_stale`）、两个日志体积、fb0 实际可写检查 |
 
 ---
 
@@ -69,7 +69,7 @@ Chromium 是唯一的外部重量级依赖；**Python 代码零第三方包**，
 
 ---
 
-## 🎯 推荐用法（v0.1.62 默认配置的最佳场景）
+## 🎯 推荐用法（v0.1.63 默认配置的最佳场景）
 
 **场景：NAS 副屏显示某个 dashboard（HA / Grafana / 自建监控页）**
 
@@ -85,7 +85,7 @@ Chromium 是唯一的外部重量级依赖；**Python 代码零第三方包**，
 如果 dashboard 在副屏上**只看到 4 张卡**（2×2 而不是 6 卡），最常见原因就是 **chromium auto-detect 把它当 1.25× DPR 缩成 1024 宽**。v0.1.62 已加 `Emulation.setDeviceMetricsOverride 1280x720 dpr=1.0` 把这条链路钉死，fb.log 里能看到这一行 banner：
 
 ```
-[fb] v0.1.62 fb_render starting
+[fb] v0.1.63 fb_render starting
 [fb] 1024x768 stride=4096
 [fb] 字体: latin=... cjk=/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf
 [fb] 启动中屏已写入 fb0（Chromium 还没起来，正在初始化）
@@ -258,7 +258,7 @@ fnos-kiosk/
 ├── tools/
 │   ├── make_icons.py
 │   └── pack_fpk.py
-├── manifest                  # 当前版本 v0.1.62
+├── manifest                  # 当前版本 v0.1.63
 ├── CONTRIBUTING.md
 └── README.md
 ```
@@ -267,17 +267,16 @@ fnos-kiosk/
 
 ## 📜 版本
 
-**当前唯一发布版本：v0.1.62**（2026-12-21）。
+**当前唯一发布版本：v0.1.63**（2026-12-21）。
 
-v0.1.62 主要修改（**整条卡死链一起修**，起因是 2026-12-19 副屏冻了 7.6 小时）：
-1. **禁用 D-Bus**（`DBUS_SESSION_BUS_ADDRESS=disabled:`）—— fnOS 上没有可用 D-Bus，Chromium 一旦发现 D-Bus 断开就 `FATAL:dbus/bus.cc:1245] D-Bus connection was disconnected. Aborting.` 自杀。实测 3 个月里 abort 了 124 次，最后一次正是那次卡死的导火索
-2. **WebSocket 发送加超时** —— 原来直接 `sendall()` 没有超时，Chromium 半死时 TCP 发送缓冲填满 → `sendall` **永久阻塞** → 渲染主线程焊死；现在超时即判死并原地重建 Chromium
-3. **心跳文件 + watchdog 卡死检测** —— fb_render 每秒刷新 `var/fb.hb`；watchdog 发现心跳停更超 3 分钟 → `kill -KILL` 后重拉（原来只看 pid 存活，卡死进程永远拉不起来）
-4. **启动前清场** —— 杀掉占着本实例 CDP 端口 / 复用同一 profile 的旧 Chromium（原来会 bind 9303 失败 → 无限重试，实测 214 次 `Address already in use`）
-5. **`fb_chromium.log` 轮转** —— 超 8MB 截断保留尾部 1MB（原来 3 个月涨到 48MB，99% 是 SSL -101 噪声）
-6. **`HOME` 指到可写目录** —— 消掉 dconf 的 `Permission denied` 刷屏
+v0.1.63 主要修改：
+1. **Chromium 重建路径统一** —— 改「页面缩放 / 窗口尺寸」触发的重建此前漏了 `Emulation.setDeviceMetricsOverride`（会退回 DPR 1.25 的窄视口），而且重建后没更新当前窗口尺寸，下一次 Chromium 死亡重建会用启动时的旧尺寸；现在所有重建分支都重新钳制视口并更新尺寸，还会强制刷新首帧。仅改屏幕旋转不再多余重启 Chromium（旋转本来就只是 PIL 贴图阶段的处理）
+2. **Chromium 日志改由本进程管道接管**（`ChromiumLogSink`）—— 运行期超 8MB 立即轮转（以前只在启动 Chromium 时轮转，长时间不重启会继续涨；顺带清掉了 `start()` 里重复打开日志、泄漏 fd 的旧代码）。读线程永远只负责排空管道，写盘失败也不会把 Chromium 堵死
+3. **诊断接口 / 设置页补关键指标** —— `/api/fb/diag` 新增 `hb_age_sec` / `hb_stale`（`var/fb.hb` 心跳距今秒数，超过 180 秒标记陈旧）、`fb_log_bytes` / `fb_chromium_log_bytes`、`fb0_effective_writable`（以实际 `r+b` 打开 `/dev/fb0` 为准，避免 `in_video_group=false` 却 `fb0_writable=true` 的误导），设置页一键诊断同步展示
 
-历史 release notes 已清除——本仓库从 v0.1.61 起只维护一个版本，所有用户全部从 v0.1.62 起开始用。
+v0.1.62 的卡死链修复全部保留（禁 D-Bus、WS 发送超时判死、心跳 + watchdog、启动清场、日志轮转、HOME 可写），以及 `upgrade_init` / `downgrade_init` 生命周期脚本修复（应用中心更新报「执行脚本出错」）。
+
+历史 release notes 已清除——本仓库只维护一个版本，当前统一从 v0.1.63 起开始用。
 
 ---
 

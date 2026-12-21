@@ -19,6 +19,34 @@ from http.server import BaseHTTPRequestHandler
 import dash_pages
 from dash_config import APP_VERSION
 
+def fb_runtime_stats(var_dir, now=None):
+    """v0.1.63：诊断用的心跳/日志指标（抽成函数便于单测）。
+
+    dash_http 进程与 fb_render 同用户，直接读 var/fb.hb 的 mtime 即可知道
+    「渲染循环上次刷心跳是几秒前」；watchdog 的阈值是 180 秒。
+    """
+    info = {}
+    hb_path = os.path.join(var_dir, "fb.hb")
+    info["hb_file"] = hb_path
+    try:
+        t = time.time() if now is None else float(now)
+        age = max(0.0, t - os.path.getmtime(hb_path))
+        info["hb_exists"] = True
+        info["hb_age_sec"] = round(age, 1)
+        info["hb_stale"] = age > 180
+    except OSError:
+        info["hb_exists"] = False
+        info["hb_age_sec"] = None
+        info["hb_stale"] = False
+    for key, name in (("fb_log_bytes", "fb.log"),
+                      ("fb_chromium_log_bytes", "fb_chromium.log")):
+        try:
+            info[key] = os.path.getsize(os.path.join(var_dir, name))
+        except OSError:
+            info[key] = 0
+    return info
+
+
 MIME = {
     ".html": "text/html; charset=utf-8",
     ".css": "text/css; charset=utf-8",
@@ -844,6 +872,16 @@ class Handler(BaseHTTPRequestHandler):
                 info["fb_log_tail"] = "".join(f.readlines()[-30:])
         except OSError:
             info["fb_log_tail"] = ""
+        # v0.1.63：排障关键指标——心跳年龄、日志体积（fb0 实际可写性见下）
+        info.update(fb_runtime_stats(self.var_dir))
+        # in_video_group=false 但 fb0_writable=true 会让人看不懂（可能是 ACL）；
+        # 以实际 r+b 打开结果为准，不依赖组身份判断。
+        info["fb0_effective_writable"] = False
+        try:
+            with open("/dev/fb0", "r+b"):
+                info["fb0_effective_writable"] = True
+        except OSError as e:
+            info["fb0_writable_error"] = str(e)
         # 配置文件 fb_enabled
         cfg = self.config.get() if self.config else {}
         info["fb_enabled_in_config"] = bool(cfg.get("fb_enabled"))

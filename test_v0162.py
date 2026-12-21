@@ -363,11 +363,11 @@ def test_lifecycle_scripts():
 # --------------------------------------------------------------------------
 def test_version():
     import dash_config
-    assert dash_config.APP_VERSION == "0.1.62", \
-        "APP_VERSION 应为 0.1.62，实际=%s" % dash_config.APP_VERSION
+    assert dash_config.APP_VERSION == "0.1.63", \
+        "APP_VERSION 应为 0.1.63，实际=%s" % dash_config.APP_VERSION
     mf = open(os.path.join(ROOT, "manifest"), encoding="utf-8").read()
-    assert "version=0.1.62" in mf, "manifest 版本应为 0.1.62"
-    print("  OK 版本号一致：0.1.62")
+    assert "version=0.1.63" in mf, "manifest 版本应为 0.1.63"
+    print("  OK 版本号一致：0.1.63")
     return True
 
 
